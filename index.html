@@ -521,4 +521,127 @@
       profileOverlay.style.display = "none";
     });
 
-    
+    profAvatarFile.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingAvatarData = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
+    });
+
+    profileForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const chosenAvatar = pendingAvatarData || profAvatarUrl.value.trim() || currentUser.avatar || "";
+      socket.emit("update profile", {
+        displayName: profDisplay.value,
+        bio: profBio.value,
+        accentColor: profColor.value,
+        avatar: chosenAvatar
+      }, (res) => {
+        if (res && res.ok) {
+          applyCurrentUser(res.profile);
+          profileOverlay.style.display = "none";
+        }
+      });
+    });
+
+    pickImageBtn.addEventListener("click", () => {
+      if (!chatTextInput.disabled) chatImageInput.click();
+    });
+
+    chatImageInput.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingImageData = String(reader.result || "");
+        attachThumb.src = pendingImageData;
+        attachLabel.textContent = file.name;
+        attachPreview.style.display = "flex";
+      };
+      reader.readAsDataURL(file);
+    });
+
+    clearAttachBtn.addEventListener("click", () => {
+      pendingImageData = "";
+      chatImageInput.value = "";
+      attachPreview.style.display = "none";
+    });
+
+    composerForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!currentUser) return;
+      const txt = chatTextInput.value.trim();
+      if (!txt && !pendingImageData) return;
+
+      socket.emit("chat message", {
+        text: txt,
+        image: pendingImageData
+      });
+
+      chatTextInput.value = "";
+      pendingImageData = "";
+      chatImageInput.value = "";
+      attachPreview.style.display = "none";
+    });
+
+    socket.on("chat message", (msg) => {
+      if (!currentUser) return;
+      renderMessage(msg);
+    });
+
+    socket.on("users update", (users) => {
+      membersList.innerHTML = "";
+      users.forEach((u) => {
+        const item = document.createElement("div");
+        item.className = "member-item";
+        item.title = `Click pentru @${u.username}`;
+
+        const avWrap = document.createElement("div");
+        avWrap.className = "m-avatar-wrap";
+
+        const av = document.createElement("div");
+        av.className = "m-avatar";
+        renderAvatarContent(av, u.displayName || u.username, u.avatar, u.accentColor);
+
+        const dot = document.createElement("span");
+        dot.className = "status-dot" + (u.online ? " online" : "");
+
+        avWrap.appendChild(av);
+        avWrap.appendChild(dot);
+
+        const meta = document.createElement("div");
+        meta.className = "m-meta";
+        const adminBadge = u.isAdmin ? ` <span class="role-chip">ADMIN</span>` : "";
+        const muteBadge = u.muted ? ` <span class="muted-pill">MUTED</span>` : "";
+        meta.innerHTML = `
+          <div class="m-name" style="color:${escapeHtml(u.accentColor || "#f2f3f5")}">${escapeHtml(u.displayName || u.username)}${adminBadge}${muteBadge}</div>
+          <div class="m-bio">${escapeHtml(u.bio || "@" + u.username)}</div>
+        `;
+
+        item.appendChild(avWrap);
+        item.appendChild(meta);
+        item.addEventListener("click", () => insertMention(u.username));
+        membersList.appendChild(item);
+      });
+    });
+
+    socket.on("kicked", (reason) => {
+      localStorage.removeItem(SAVED_CREDS_KEY);
+      currentUser = null;
+      chatTextInput.disabled = true;
+      sendMsgBtn.disabled = true;
+      authError.textContent = reason || "Ai fost scos din conversație.";
+      authOverlay.style.display = "flex";
+    });
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      });
+    }
+  </script>
+</body>
+</html>
