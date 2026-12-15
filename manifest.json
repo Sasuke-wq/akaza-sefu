@@ -1,0 +1,21 @@
+{
+  "name": "Vencord",
+  "short_name": "Vencord",
+  "description": "Aplicație de chat în timp real",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111214",
+  "theme_color": "#5865f2",
+  "icons": [
+    {
+      "src": "https://via.placeholder.com/192.png/5865f2/ffffff?text=VC",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "https://via.placeholder.com/512.png/5865f2/ffffff?text=VC",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
