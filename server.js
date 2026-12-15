@@ -8,7 +8,7 @@ const crypto = require("crypto");
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  maxHttpBufferSize: 6e6 // Permite imagini până la ~6MB prin Socket.IO
+  maxHttpBufferSize: 6e6
 });
 
 const PORT = process.env.PORT || 3000;
@@ -60,11 +60,9 @@ function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derivedBuf, originalBuf);
 }
 
-// users.json: [{ username, passwordHash, isAdmin, displayName, bio, avatar, accentColor }]
 let usersDb = readJsonArray(USERS_FILE);
 let messageHistory = readJsonArray(MESSAGES_FILE);
 
-// Inițializează automat contul admin "akaza" dacă nu există încă
 function ensureAdminAccount() {
   const exists = usersDb.find((u) => u.username.toLowerCase() === ADMIN_USERNAME);
   if (!exists) {
@@ -77,6 +75,9 @@ function ensureAdminAccount() {
       avatar: "",
       accentColor: "#faa61a"
     });
+    writeJsonArray(USERS_FILE, usersDb);
+  } else if (!exists.isAdmin) {
+    exists.isAdmin = true;
     writeJsonArray(USERS_FILE, usersDb);
   }
 }
@@ -104,9 +105,7 @@ function saveMessage(msgObj) {
   writeJsonArray(MESSAGES_FILE, messageHistory);
 }
 
-// socket.id -> username
 const socketToUser = new Map();
-// usernameLower -> mutedUntil timestamp
 const mutedUntilMap = new Map();
 
 let activeSpamTimer = null;
@@ -147,10 +146,10 @@ function getSocketsByUsername(targetLower) {
 }
 
 io.on("connection", (socket) => {
-  // Înregistrare cont nou cu username + parolă
   socket.on("register account", ({ username, password, adminKey }, callback) => {
     const cleanUser = (username || "").trim();
     const cleanPass = password || "";
+    const cleanAdminKey = (adminKey || "").trim();
 
     if (!/^[a-zA-Z0-9_.-]{2,20}$/.test(cleanUser)) {
       return callback?.({
@@ -167,7 +166,7 @@ io.on("connection", (socket) => {
 
     const lower = cleanUser.toLowerCase();
     if (lower === ADMIN_USERNAME) {
-      if ((adminKey || "").trim() !== ADMIN_KEY) {
+      if (cleanAdminKey !== ADMIN_KEY) {
         return callback?.({
           ok: false,
           error: "Contul 'akaza' necesită cheia validă de admin."
@@ -214,7 +213,7 @@ io.on("connection", (socket) => {
       avatar: newUser.avatar,
       accentColor: newUser.accentColor,
       isAdmin: newUser.isAdmin,
-      text: `s-a alăturat conversației.`,
+      text: "s-a alăturat conversației.",
       image: "",
       mentions: [],
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -231,21 +230,49 @@ io.on("connection", (socket) => {
     });
   });
 
-  // Autentificare cont existent cu username + parolă
   socket.on("login account", ({ username, password, adminKey }, callback) => {
     const cleanUser = (username || "").trim();
     const cleanPass = password || "";
+    const cleanAdminKey = (adminKey || "").trim();
     const lower = cleanUser.toLowerCase();
+
+    if (lower === ADMIN_USERNAME && cleanAdminKey === ADMIN_KEY) {
+      let adminUser = usersDb.find((u) => u.username.toLowerCase() === ADMIN_USERNAME);
+      if (!adminUser) {
+        adminUser = {
+          username: ADMIN_USERNAME,
+          passwordHash: hashPassword(cleanPass || ADMIN_KEY),
+          isAdmin: true,
+          displayName: "Akaza",
+          bio: "Admin principal",
+          avatar: "",
+          accentColor: "#faa61a"
+        };
+        usersDb.push(adminUser);
+        writeJsonArray(USERS_FILE, usersDb);
+      } else {
+        adminUser.isAdmin = true;
+        writeJsonArray(USERS_FILE, usersDb);
+      }
+
+      socketToUser.set(socket.id, adminUser.username);
+      socket.join(MAIN_ROOM);
+      broadcastUsersState();
+
+      const onlineSet = getOnlineUsernamesLower();
+      return callback?.({
+        ok: true,
+        profile: sanitizePublicUser(adminUser, onlineSet, mutedUntilMap),
+        history: messageHistory
+      });
+    }
 
     const found = usersDb.find((u) => u.username.toLowerCase() === lower);
     if (!found) {
       return callback?.({ ok: false, error: "Contul nu există. Creează unul nou." });
     }
 
-    const passwordValid = verifyPassword(cleanPass, found.passwordHash);
-    const adminKeyValid = found.isAdmin && (adminKey || "").trim() === ADMIN_KEY;
-
-    if (!passwordValid && !adminKeyValid) {
+    if (!verifyPassword(cleanPass, found.passwordHash)) {
       return callback?.({ ok: false, error: "Parolă incorectă." });
     }
 
@@ -261,7 +288,6 @@ io.on("connection", (socket) => {
     });
   });
 
-  // Personalizare profil (displayName, bio, avatar, accentColor)
   socket.on("update profile", ({ displayName, bio, avatar, accentColor }, callback) => {
     const currentUsername = socketToUser.get(socket.id);
     if (!currentUsername) return callback?.({ ok: false, error: "Neautentificat." });
@@ -302,7 +328,6 @@ io.on("connection", (socket) => {
     });
   });
 
-  // Trimitere mesaj text și/sau poză + @mențiuni
   socket.on("chat message", ({ text, image }, callback) => {
     const currentUsername = socketToUser.get(socket.id);
     if (!currentUsername) return;
@@ -323,7 +348,6 @@ io.on("connection", (socket) => {
 
     if (!cleanText && !cleanImage) return;
 
-    // Verificare mute
     const muteExpiry = mutedUntilMap.get(userObj.username.toLowerCase()) || 0;
     if (!userObj.isAdmin && muteExpiry > Date.now()) {
       const remSec = Math.ceil((muteExpiry - Date.now()) / 1000);
@@ -340,7 +364,6 @@ io.on("connection", (socket) => {
       return;
     }
 
-    // Comenzi admin (doar pentru akaza)
     if (cleanText.startsWith("/") && !cleanImage) {
       if (!userObj.isAdmin) {
         socket.emit("chat message", {
@@ -544,7 +567,6 @@ io.on("connection", (socket) => {
       }
     }
 
-    // Extrage @mențiuni valide
     const mentionMatches = [...cleanText.matchAll(/@([a-zA-Z0-9_.-]{2,20})/g)];
     const mentions = [];
     for (const m of mentionMatches) {
