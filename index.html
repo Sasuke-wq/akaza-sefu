@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Chat Online</title>
+  <title>Chat Comun</title>
   <style>
     * { box-sizing: border-box; font-family: Arial, sans-serif; margin: 0; padding: 0; }
     body { display: flex; height: 100vh; background: #1e1f22; color: #f2f3f5; overflow: hidden; }
@@ -27,15 +27,14 @@
       padding: 12px; border: none; border-radius: 6px; background: #5865f2;
       color: #fff; font-weight: bold; font-size: 15px; cursor: pointer;
     }
+    .login-box button:hover { background: #4752c4; }
     .error-msg { color: #f23f42; font-size: 13px; min-height: 18px; }
 
-    .sidebar { width: 220px; background: #2b2d31; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+    .sidebar { width: 220px; background: #2b2d31; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
     .me-badge { background: #1e1f22; padding: 10px; border-radius: 6px; font-size: 13px; color: #23a55a; font-weight: bold; }
     .admin-badge { color: #faa61a; }
-    .section-title { margin-top: 10px; font-size: 11px; color: #949ba4; letter-spacing: 0.5px; }
-    .channel { padding: 8px 10px; border-radius: 5px; cursor: pointer; color: #949ba4; font-size: 14px; }
-    .channel.active, .channel:hover { background: #35373c; color: #fff; }
-    .cmd-hint { margin-top: auto; background: #1e1f22; padding: 10px; border-radius: 6px; font-size: 11px; color: #b5bac1; line-height: 1.5; display: none; }
+    .chat-label { background: #35373c; padding: 9px 12px; border-radius: 6px; font-size: 14px; font-weight: bold; color: #fff; }
+    .cmd-hint { margin-top: auto; background: #1e1f22; padding: 10px; border-radius: 6px; font-size: 11px; color: #b5bac1; line-height: 1.55; display: none; }
 
     .main { flex: 1; display: flex; flex-direction: column; background: #313338; min-width: 0; }
     .header { padding: 14px 18px; border-bottom: 1px solid #26272d; font-weight: bold; }
@@ -51,6 +50,7 @@
     .input-area button { padding: 0 20px; border: none; border-radius: 8px; background: #5865f2; color: #fff; cursor: pointer; font-weight: bold; }
 
     .users-panel { width: 210px; background: #2b2d31; padding: 14px; border-left: 1px solid #26272d; overflow-y: auto; }
+    .section-title { margin-bottom: 8px; font-size: 11px; color: #949ba4; letter-spacing: 0.5px; }
     .online-user { padding: 6px 8px; border-radius: 5px; font-size: 13px; color: #dbdee1; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .user-left { display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #23a55a; flex-shrink: 0; }
@@ -76,30 +76,28 @@
 
   <div class="sidebar">
     <div class="me-badge" id="meBadge">Neconectat</div>
-    <div class="section-title">CANALE</div>
-    <div class="channel active" data-room="general"># general</div>
-    <div class="channel" data-room="gaming"># gaming</div>
-    <div class="channel" data-room="random"># random</div>
+    <div class="chat-label"># chat-principal</div>
     <div class="cmd-hint" id="cmdHint">
       <b>COMENZI ADMIN:</b><br/>
+      /spam 500 text (delay în ms)<br/>
+      /stopspam<br/>
       /mute user secunde<br/>
       /unmute user<br/>
-      /kick user<br/>
-      /spam 10 text
+      /kick user
     </div>
   </div>
 
   <div class="main">
-    <div class="header" id="roomTitle"># general</div>
+    <div class="header"># chat-principal</div>
     <div class="messages" id="messages"></div>
     <form class="input-area" id="chatForm">
-      <input id="messageInput" type="text" placeholder="Scrie un mesaj sau o comandă..." autocomplete="off" disabled />
+      <input id="messageInput" type="text" placeholder="Scrie un mesaj..." autocomplete="off" disabled />
       <button type="submit" id="sendBtn" disabled>Trimite</button>
     </form>
   </div>
 
   <div class="users-panel">
-    <div class="section-title" style="margin-top:0; margin-bottom:8px;">ONLINE PE CANAL</div>
+    <div class="section-title">ONLINE ACUM</div>
     <div id="usersList"></div>
   </div>
 
@@ -118,8 +116,6 @@
 
     const deviceId = getOrCreateDeviceId();
     const socket = io();
-
-    let currentRoom = "general";
     let myProfile = null;
 
     const loginOverlay = document.getElementById("loginOverlay");
@@ -129,11 +125,23 @@
     const errorMsg = document.getElementById("errorMsg");
     const meBadge = document.getElementById("meBadge");
     const cmdHint = document.getElementById("cmdHint");
-    const roomTitle = document.getElementById("roomTitle");
     const messagesEl = document.getElementById("messages");
     const messageInput = document.getElementById("messageInput");
     const sendBtn = document.getElementById("sendBtn");
     const usersList = document.getElementById("usersList");
+
+    function renderMessage({ user, text, time, system, isAdmin }) {
+      const div = document.createElement("div");
+      div.className = system ? "msg system" : "msg";
+      if (system) {
+        div.textContent = `[${time}] ${text}`;
+      } else {
+        const userClass = isAdmin ? "user admin-name" : "user";
+        div.innerHTML = `<div class="meta"><span class="${userClass}">${user}</span><span>${time}</span></div><div>${text}</div>`;
+      }
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
 
     usernameInput.addEventListener("input", () => {
       const isAkaza = usernameInput.value.trim().toLowerCase() === "akaza";
@@ -143,8 +151,6 @@
 
     function activateSession(sessionData) {
       myProfile = sessionData;
-      currentRoom = sessionData.room || "general";
-      roomTitle.textContent = "# " + currentRoom;
       meBadge.textContent = sessionData.isAdmin
         ? `ADMIN: ${sessionData.username}`
         : `Device: ${sessionData.username}`;
@@ -152,18 +158,18 @@
         meBadge.classList.add("admin-badge");
         cmdHint.style.display = "block";
       }
+      messagesEl.innerHTML = "";
+      if (Array.isArray(sessionData.history)) {
+        sessionData.history.forEach(renderMessage);
+      }
       loginOverlay.style.display = "none";
       messageInput.disabled = false;
       sendBtn.disabled = false;
       messageInput.focus();
     }
 
-    // Încearcă autentificarea automată dacă device-ul a mai fost înregistrat
     socket.on("connect", () => {
-      socket.emit("auth device", {
-        deviceId,
-        room: currentRoom
-      }, (res) => {
+      socket.emit("auth device", { deviceId }, (res) => {
         if (res && res.ok) {
           activateSession(res);
         }
@@ -177,29 +183,13 @@
       socket.emit("auth device", {
         deviceId,
         rawUsername: usernameInput.value,
-        adminKey: adminKeyInput.value,
-        room: currentRoom
+        adminKey: adminKeyInput.value
       }, (res) => {
         if (!res || !res.ok) {
           errorMsg.textContent = (res && res.error) || "Eroare la conectare.";
           return;
         }
         activateSession(res);
-      });
-    });
-
-    document.querySelectorAll(".channel").forEach((el) => {
-      el.addEventListener("click", () => {
-        if (!myProfile) return;
-        const nextRoom = el.dataset.room;
-        if (nextRoom === currentRoom) return;
-
-        document.querySelectorAll(".channel").forEach((c) => c.classList.remove("active"));
-        el.classList.add("active");
-        currentRoom = nextRoom;
-        roomTitle.textContent = "# " + currentRoom;
-        messagesEl.innerHTML = "";
-        socket.emit("switch room", currentRoom);
       });
     });
 
@@ -210,18 +200,9 @@
       messageInput.value = "";
     });
 
-    socket.on("chat message", ({ user, text, time, system, isAdmin }) => {
+    socket.on("chat message", (msgObj) => {
       if (!myProfile) return;
-      const div = document.createElement("div");
-      div.className = system ? "msg system" : "msg";
-      if (system) {
-        div.textContent = `[${time}] ${text}`;
-      } else {
-        const userClass = isAdmin ? "user admin-name" : "user";
-        div.innerHTML = `<div class="meta"><span class="${userClass}">${user}</span><span>${time}</span></div><div>${text}</div>`;
-      }
-      messagesEl.appendChild(div);
-      messagesEl.scrollTop = messagesEl.scrollHeight;
+      renderMessage(msgObj);
     });
 
     socket.on("room users", (users) => {
