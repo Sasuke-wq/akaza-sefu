@@ -3,229 +3,652 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Chat Comun</title>
+  <title>PulseChat — Mesagerie în Timp Real</title>
   <style>
-    * { box-sizing: border-box; font-family: Arial, sans-serif; margin: 0; padding: 0; }
-    body { display: flex; height: 100vh; background: #1e1f22; color: #f2f3f5; overflow: hidden; }
-
-    .login-overlay {
-      position: fixed; inset: 0; background: rgba(15, 16, 18, 0.96);
-      display: flex; align-items: center; justify-content: center; z-index: 10; padding: 16px;
+    :root {
+      --bg-darkest: #111214;
+      --bg-sidebar: #1e1f22;
+      --bg-panel: #2b2d31;
+      --bg-chat: #313338;
+      --bg-input: #383a40;
+      --text-main: #f2f3f5;
+      --text-muted: #949ba4;
+      --accent: #5865f2;
+      --border: #26272d;
+      --ok: #23a55a;
+      --warn: #faa61a;
+      --danger: #f23f42;
     }
-    .login-box {
-      width: 100%; max-width: 390px; background: #2b2d31; padding: 24px;
-      border-radius: 10px; border: 1px solid #3f4147; display: flex; flex-direction: column; gap: 12px;
+
+    * { box-sizing: border-box; font-family: "Segoe UI", Arial, sans-serif; margin: 0; padding: 0; }
+    body { display: flex; height: 100vh; background: var(--bg-darkest); color: var(--text-main); overflow: hidden; }
+
+    /* Auth Modal */
+    .overlay {
+      position: fixed; inset: 0; background: rgba(10, 11, 14, 0.94);
+      display: flex; align-items: center; justify-content: center; z-index: 30; padding: 16px;
     }
-    .login-box h2 { font-size: 20px; }
-    .login-box p { font-size: 13px; color: #b5bac1; line-height: 1.4; }
-    .login-box input {
-      padding: 12px; border-radius: 6px; border: 1px solid #1e1f22;
-      background: #1e1f22; color: #fff; font-size: 15px; outline: none;
+    .card {
+      width: 100%; max-width: 420px; background: var(--bg-panel); border: 1px solid #3f4147;
+      border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.45);
     }
-    .login-box input:focus { border-color: #5865f2; }
-    .login-box button {
-      padding: 12px; border: none; border-radius: 6px; background: #5865f2;
-      color: #fff; font-weight: bold; font-size: 15px; cursor: pointer;
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: var(--bg-sidebar); padding: 4px; border-radius: 8px; }
+    .tab-btn {
+      padding: 8px; border: none; border-radius: 6px; background: transparent;
+      color: var(--text-muted); font-weight: 600; cursor: pointer;
     }
-    .login-box button:hover { background: #4752c4; }
-    .error-msg { color: #f23f42; font-size: 13px; min-height: 18px; }
+    .tab-btn.active { background: var(--bg-input); color: var(--text-main); }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 12px; color: #b5bac1; font-weight: 600; }
+    .field input, .field textarea {
+      padding: 11px 12px; border-radius: 8px; border: 1px solid #1e1f22;
+      background: var(--bg-sidebar); color: var(--text-main); font-size: 14px; outline: none;
+    }
+    .field input:focus, .field textarea:focus { border-color: var(--accent); }
+    .primary-btn {
+      padding: 12px; border: none; border-radius: 8px; background: var(--accent);
+      color: #fff; font-weight: 700; font-size: 14px; cursor: pointer;
+    }
+    .secondary-btn {
+      padding: 9px 12px; border: 1px solid #4e5058; border-radius: 8px; background: transparent;
+      color: var(--text-main); font-weight: 600; font-size: 13px; cursor: pointer;
+    }
+    .error-text { color: var(--danger); font-size: 13px; min-height: 18px; }
 
-    .sidebar { width: 220px; background: #2b2d31; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-    .me-badge { background: #1e1f22; padding: 10px; border-radius: 6px; font-size: 13px; color: #23a55a; font-weight: bold; }
-    .admin-badge { color: #faa61a; }
-    .chat-label { background: #35373c; padding: 9px 12px; border-radius: 6px; font-size: 14px; font-weight: bold; color: #fff; }
-    .cmd-hint { margin-top: auto; background: #1e1f22; padding: 10px; border-radius: 6px; font-size: 11px; color: #b5bac1; line-height: 1.55; display: none; }
+    /* App Layout */
+    .left-rail {
+      width: 245px; background: var(--bg-sidebar); display: flex; flex-direction: column;
+      border-right: 1px solid var(--border);
+    }
+    .brand-header {
+      padding: 16px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .brand-title { font-weight: 700; font-size: 16px; letter-spacing: 0.2px; }
+    .room-pill {
+      margin: 12px; padding: 10px 12px; border-radius: 8px;
+      background: #2b2d31; font-size: 14px; font-weight: 600;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .cmd-box {
+      margin: 0 12px 12px; padding: 10px; border-radius: 8px;
+      background: #141518; border: 1px solid #2d2f36;
+      font-size: 11px; color: #b5bac1; line-height: 1.55; display: none;
+    }
 
-    .main { flex: 1; display: flex; flex-direction: column; background: #313338; min-width: 0; }
-    .header { padding: 14px 18px; border-bottom: 1px solid #26272d; font-weight: bold; }
-    .messages { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 8px; }
-    .msg { background: #2b2d31; padding: 10px 14px; border-radius: 6px; word-wrap: break-word; }
-    .msg.system { background: transparent; color: #949ba4; font-style: italic; font-size: 13px; padding: 4px 0; }
-    .msg .meta { font-size: 12px; color: #949ba4; margin-bottom: 4px; }
-    .msg .user { font-weight: bold; color: #5865f2; margin-right: 6px; }
-    .msg .user.admin-name { color: #faa61a; }
+    .my-profile-bar {
+      margin-top: auto; padding: 12px; background: #18191c; border-top: 1px solid var(--border);
+      display: flex; align-items: center; gap: 10px;
+    }
+    .avatar-circle {
+      width: 38px; height: 38px; border-radius: 50%; background: var(--accent);
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: 15px; color: #fff; flex-shrink: 0; overflow: hidden;
+    }
+    .avatar-circle img { width: 100%; height: 100%; object-fit: cover; }
+    .my-info { flex: 1; min-width: 0; }
+    .my-name { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .my-handle { font-size: 11px; color: var(--text-muted); }
+    .icon-btn {
+      background: #2b2d31; border: none; color: #dbdee1; border-radius: 6px;
+      padding: 7px 9px; cursor: pointer; font-size: 12px;
+    }
+    .icon-btn:hover { background: #3f4147; }
 
-    .input-area { display: flex; padding: 14px; gap: 10px; background: #313338; border-top: 1px solid #26272d; }
-    .input-area input { flex: 1; padding: 12px; border-radius: 8px; border: none; background: #383a40; color: #fff; outline: none; }
-    .input-area button { padding: 0 20px; border: none; border-radius: 8px; background: #5865f2; color: #fff; cursor: pointer; font-weight: bold; }
+    /* Chat Area */
+    .chat-main { flex: 1; display: flex; flex-direction: column; background: var(--bg-chat); min-width: 0; }
+    .chat-topbar {
+      height: 54px; padding: 0 18px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; font-weight: 600;
+    }
+    .messages-scroll {
+      flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .sys-line {
+      text-align: center; font-size: 12px; color: var(--text-muted);
+      padding: 4px 10px; background: rgba(255,255,255,0.03); border-radius: 999px; align-self: center;
+    }
+    .msg-row {
+      display: flex; gap: 12px; padding: 6px 8px; border-radius: 8px; transition: background 0.12s;
+    }
+    .msg-row:hover { background: rgba(255,255,255,0.025); }
+    .msg-row.mentioned-me { background: rgba(250, 166, 26, 0.12); border-left: 3px solid var(--warn); }
+    .msg-body { flex: 1; min-width: 0; }
+    .msg-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+    .msg-author { font-weight: 700; font-size: 14px; cursor: pointer; }
+    .msg-tag { font-size: 12px; color: var(--text-muted); }
+    .role-chip {
+      font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px;
+      background: var(--warn); color: #111214;
+    }
+    .msg-time { font-size: 11px; color: var(--text-muted); }
+    .msg-text { font-size: 14px; line-height: 1.45; color: #e3e5e8; word-break: break-word; }
+    .mention-pill {
+      background: rgba(88, 101, 242, 0.28); color: #c9d1ff;
+      padding: 1px 5px; border-radius: 4px; font-weight: 600;
+    }
+    .msg-img {
+      margin-top: 8px; max-width: 340px; max-height: 280px; border-radius: 8px;
+      display: block; border: 1px solid #3f4147; cursor: pointer;
+    }
 
-    .users-panel { width: 210px; background: #2b2d31; padding: 14px; border-left: 1px solid #26272d; overflow-y: auto; }
-    .section-title { margin-bottom: 8px; font-size: 11px; color: #949ba4; letter-spacing: 0.5px; }
-    .online-user { padding: 6px 8px; border-radius: 5px; font-size: 13px; color: #dbdee1; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .user-left { display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #23a55a; flex-shrink: 0; }
-    .tag-admin { font-size: 10px; background: #faa61a; color: #1e1f22; padding: 2px 5px; border-radius: 4px; font-weight: bold; }
-    .tag-muted { font-size: 10px; background: #f23f42; color: #fff; padding: 2px 5px; border-radius: 4px; font-weight: bold; }
+    /* Pending Attachment Preview */
+    .attach-preview {
+      display: none; padding: 8px 18px; background: var(--bg-panel);
+      border-top: 1px solid var(--border); align-items: center; gap: 12px; font-size: 12px;
+    }
+    .attach-preview img { height: 48px; width: 48px; object-fit: cover; border-radius: 6px; }
 
-    @media (max-width: 720px) {
-      .sidebar, .users-panel { display: none; }
+    /* Composer */
+    .composer {
+      padding: 12px 18px 16px; background: var(--bg-chat);
+      display: flex; align-items: center; gap: 10px;
+    }
+    .composer-box {
+      flex: 1; display: flex; align-items: center; background: var(--bg-input);
+      border-radius: 10px; padding: 4px 10px; gap: 8px;
+    }
+    .composer-box input {
+      flex: 1; background: transparent; border: none; color: var(--text-main);
+      padding: 9px 4px; font-size: 14px; outline: none;
+    }
+    .send-btn {
+      padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent);
+      color: #fff; font-weight: 700; cursor: pointer;
+    }
+
+    /* Members Sidebar */
+    .members-panel {
+      width: 235px; background: var(--bg-sidebar); border-left: 1px solid var(--border);
+      padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+    }
+    .panel-label { font-size: 11px; font-weight: 700; color: var(--text-muted); letter-spacing: 0.6px; margin-top: 6px; }
+    .member-item {
+      padding: 7px 8px; border-radius: 7px; cursor: pointer;
+      display: flex; align-items: center; gap: 9px;
+    }
+    .member-item:hover { background: #2b2d31; }
+    .m-avatar-wrap { position: relative; width: 32px; height: 32px; flex-shrink: 0; }
+    .m-avatar {
+      width: 32px; height: 32px; border-radius: 50%; background: #4e5058;
+      display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; overflow: hidden;
+    }
+    .m-avatar img { width: 100%; height: 100%; object-fit: cover; }
+    .status-dot {
+      position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px;
+      border-radius: 50%; border: 2px solid var(--bg-sidebar); background: #747f8d;
+    }
+    .status-dot.online { background: var(--ok); }
+    .m-meta { min-width: 0; flex: 1; }
+    .m-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .m-bio { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .muted-pill { font-size: 10px; background: var(--danger); color: #fff; padding: 1px 5px; border-radius: 4px; font-weight: 700; }
+
+    @media (max-width: 860px) {
+      .left-rail, .members-panel { display: none; }
     }
   </style>
 </head>
 <body>
-  <div class="login-overlay" id="loginOverlay">
-    <form class="login-box" id="loginForm">
-      <h2>Conectare Device</h2>
-      <p>Numele ales va rămâne legat permanent de acest device. Dacă scrii <b>akaza</b>, introdu cheia de admin.</p>
-      <input id="usernameInput" type="text" maxlength="20" placeholder="Username-ul tău..." autocomplete="off" required />
-      <input id="adminKeyInput" type="password" placeholder="Cheie admin (doar pentru akaza)" style="display:none;" />
-      <div class="error-msg" id="errorMsg"></div>
-      <button type="submit">Intră pe Chat</button>
-    </form>
-  </div>
-
-  <div class="sidebar">
-    <div class="me-badge" id="meBadge">Neconectat</div>
-    <div class="chat-label"># chat-principal</div>
-    <div class="cmd-hint" id="cmdHint">
-      <b>COMENZI ADMIN:</b><br/>
-      /spam 500 text (delay în ms)<br/>
-      /stopspam<br/>
-      /mute user secunde<br/>
-      /unmute user<br/>
-      /kick user
+  <!-- Modal Cont / Login -->
+  <div class="overlay" id="authOverlay">
+    <div class="card">
+      <h2 id="authTitle">Bine ai venit pe PulseChat</h2>
+      <div class="tabs">
+        <button type="button" class="tab-btn active" id="tabLogin">Autentificare</button>
+        <button type="button" class="tab-btn" id="tabRegister">Creează cont</button>
+      </div>
+      <form id="authForm" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="field">
+          <label for="authUser">Username</label>
+          <input id="authUser" type="text" maxlength="20" placeholder="ex: akaza sau alex_99" required autocomplete="username" />
+        </div>
+        <div class="field">
+          <label for="authPass">Parolă</label>
+          <input id="authPass" type="password" placeholder="Minim 4 caractere" required autocomplete="current-password" />
+        </div>
+        <div class="field" id="adminKeyField" style="display:none;">
+          <label for="authAdminKey">Cheie Admin (pentru contul akaza)</label>
+          <input id="authAdminKey" type="password" placeholder="Introdu cheia admin" />
+        </div>
+        <div class="error-text" id="authError"></div>
+        <button type="submit" class="primary-btn" id="authSubmitBtn">Intră în cont</button>
+      </form>
     </div>
   </div>
 
-  <div class="main">
-    <div class="header"># chat-principal</div>
-    <div class="messages" id="messages"></div>
-    <form class="input-area" id="chatForm">
-      <input id="messageInput" type="text" placeholder="Scrie un mesaj..." autocomplete="off" disabled />
-      <button type="submit" id="sendBtn" disabled>Trimite</button>
-    </form>
+  <!-- Modal Personalizare Profil -->
+  <div class="overlay" id="profileOverlay" style="display:none;">
+    <div class="card">
+      <h2>Personalizează profilul</h2>
+      <form id="profileForm" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="field">
+          <label for="profDisplay">Nume afișat</label>
+          <input id="profDisplay" type="text" maxlength="24" placeholder="Cum să îți apară numele" />
+        </div>
+        <div class="field">
+          <label for="profBio">Status / Bio</label>
+          <input id="profBio" type="text" maxlength="120" placeholder="Ex: Online, gata de joc..." />
+        </div>
+        <div class="field">
+          <label for="profColor">Culoare nume</label>
+          <input id="profColor" type="color" value="#5865f2" style="height:40px; padding:4px;" />
+        </div>
+        <div class="field">
+          <label for="profAvatarFile">Poză profil (din device) sau URL</label>
+          <input id="profAvatarFile" type="file" accept="image/*" />
+          <input id="profAvatarUrl" type="text" placeholder="Sau lipește un link https://..." />
+        </div>
+        <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:4px;">
+          <button type="button" class="secondary-btn" id="closeProfileBtn">Închide</button>
+          <button type="submit" class="primary-btn">Salvează</button>
+        </div>
+      </form>
+    </div>
   </div>
 
-  <div class="users-panel">
-    <div class="section-title">ONLINE ACUM</div>
-    <div id="usersList"></div>
-  </div>
+  <!-- Sidebar Stânga -->
+  <aside class="left-rail">
+    <div class="brand-header">
+      <span class="brand-title">PulseChat</span>
+      <button type="button" class="icon-btn" id="logoutBtn" title="Deconectare">Ieși</button>
+    </div>
+    <div class="room-pill">
+      <span># conversatie-generala</span>
+    </div>
+    <div class="cmd-box" id="adminCmdBox">
+      <strong>COMENZI ADMIN (akaza)</strong><br/>
+      <code>/spam 400 text</code> — spam cu delay (ms)<br/>
+      <code>/stopspam</code> — oprește spam-ul<br/>
+      <code>/mute user sec</code> — mute temporar<br/>
+      <code>/unmute user</code> — scoate mute<br/>
+      <code>/kick user</code> — scoate de pe chat
+    </div>
+
+    <div class="my-profile-bar">
+      <div class="avatar-circle" id="myAvatarBox">?</div>
+      <div class="my-info">
+        <div class="my-name" id="myDisplayName">Neconectat</div>
+        <div class="my-handle" id="myUsernameHandle">@—</div>
+      </div>
+      <button type="button" class="icon-btn" id="openProfileBtn" title="Editează profilul">Profil</button>
+    </div>
+  </aside>
+
+  <!-- Zona Centrală de Chat -->
+  <main class="chat-main">
+    <div class="chat-topbar">
+      <span># conversatie-generala</span>
+      <span style="font-size:12px; color:var(--text-muted); font-weight:400;">Click pe un membru pentru @tag</span>
+    </div>
+
+    <div class="messages-scroll" id="messagesScroll"></div>
+
+    <div class="attach-preview" id="attachPreview">
+      <img id="attachThumb" src="" alt="Preview" />
+      <span id="attachLabel" style="flex:1;">Imagine atașată</span>
+      <button type="button" class="secondary-btn" id="clearAttachBtn">Elimină</button>
+    </div>
+
+    <form class="composer" id="composerForm">
+      <div class="composer-box">
+        <input type="file" id="chatImageInput" accept="image/*" style="display:none;" />
+        <button type="button" class="icon-btn" id="pickImageBtn" title="Trimite poză">📷</button>
+        <input id="chatTextInput" type="text" placeholder="Scrie un mesaj, folosește @username pentru tag..." autocomplete="off" disabled />
+      </div>
+      <button type="submit" class="send-btn" id="sendMsgBtn" disabled>Trimite</button>
+    </form>
+  </main>
+
+  <!-- Lista Utilizatori -->
+  <aside class="members-panel">
+    <div class="panel-label">MEMBRI ÎNREGISTRAȚI</div>
+    <div id="membersList" style="display:flex; flex-direction:column; gap:4px;"></div>
+  </aside>
 
   <script src="/socket.io/socket.io.js"></script>
   <script>
-    const DEVICE_STORAGE_KEY = "chat_permanent_device_id_v1";
-
-    function getOrCreateDeviceId() {
-      let id = localStorage.getItem(DEVICE_STORAGE_KEY);
-      if (!id) {
-        id = "dev_" + Math.random().toString(36).slice(2) + "_" + Date.now().toString(36);
-        localStorage.setItem(DEVICE_STORAGE_KEY, id);
-      }
-      return id;
-    }
-
-    const deviceId = getOrCreateDeviceId();
+    const SAVED_CREDS_KEY = "pulsechat_saved_creds_v1";
     const socket = io();
-    let myProfile = null;
 
-    const loginOverlay = document.getElementById("loginOverlay");
-    const loginForm = document.getElementById("loginForm");
-    const usernameInput = document.getElementById("usernameInput");
-    const adminKeyInput = document.getElementById("adminKeyInput");
-    const errorMsg = document.getElementById("errorMsg");
-    const meBadge = document.getElementById("meBadge");
-    const cmdHint = document.getElementById("cmdHint");
-    const messagesEl = document.getElementById("messages");
-    const messageInput = document.getElementById("messageInput");
-    const sendBtn = document.getElementById("sendBtn");
-    const usersList = document.getElementById("usersList");
+    let authMode = "login";
+    let currentUser = null;
+    let pendingImageData = "";
+    let pendingAvatarData = "";
 
-    function renderMessage({ user, text, time, system, isAdmin }) {
-      const div = document.createElement("div");
-      div.className = system ? "msg system" : "msg";
-      if (system) {
-        div.textContent = `[${time}] ${text}`;
+    // DOM refs
+    const authOverlay = document.getElementById("authOverlay");
+    const authTitle = document.getElementById("authTitle");
+    const tabLogin = document.getElementById("tabLogin");
+    const tabRegister = document.getElementById("tabRegister");
+    const authForm = document.getElementById("authForm");
+    const authUser = document.getElementById("authUser");
+    const authPass = document.getElementById("authPass");
+    const adminKeyField = document.getElementById("adminKeyField");
+    const authAdminKey = document.getElementById("authAdminKey");
+    const authError = document.getElementById("authError");
+    const authSubmitBtn = document.getElementById("authSubmitBtn");
+
+    const profileOverlay = document.getElementById("profileOverlay");
+    const profileForm = document.getElementById("profileForm");
+    const profDisplay = document.getElementById("profDisplay");
+    const profBio = document.getElementById("profBio");
+    const profColor = document.getElementById("profColor");
+    const profAvatarFile = document.getElementById("profAvatarFile");
+    const profAvatarUrl = document.getElementById("profAvatarUrl");
+    const openProfileBtn = document.getElementById("openProfileBtn");
+    const closeProfileBtn = document.getElementById("closeProfileBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+
+    const myAvatarBox = document.getElementById("myAvatarBox");
+    const myDisplayName = document.getElementById("myDisplayName");
+    const myUsernameHandle = document.getElementById("myUsernameHandle");
+    const adminCmdBox = document.getElementById("adminCmdBox");
+
+    const messagesScroll = document.getElementById("messagesScroll");
+    const composerForm = document.getElementById("composerForm");
+    const chatTextInput = document.getElementById("chatTextInput");
+    const sendMsgBtn = document.getElementById("sendMsgBtn");
+    const pickImageBtn = document.getElementById("pickImageBtn");
+    const chatImageInput = document.getElementById("chatImageInput");
+    const attachPreview = document.getElementById("attachPreview");
+    const attachThumb = document.getElementById("attachThumb");
+    const attachLabel = document.getElementById("attachLabel");
+    const clearAttachBtn = document.getElementById("clearAttachBtn");
+    const membersList = document.getElementById("membersList");
+
+    function escapeHtml(str) {
+      return (str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function formatMentions(text) {
+      const safe = escapeHtml(text);
+      return safe.replace(/@([a-zA-Z0-9_.-]{2,20})/g, `<span class="mention-pill">@$1</span>`);
+    }
+
+    function renderAvatarContent(container, name, avatarUrl, accentColor) {
+      container.style.background = accentColor || "#5865f2";
+      if (avatarUrl) {
+        container.innerHTML = `<img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(name)}" />`;
       } else {
-        const userClass = isAdmin ? "user admin-name" : "user";
-        div.innerHTML = `<div class="meta"><span class="${userClass}">${user}</span><span>${time}</span></div><div>${text}</div>`;
+        container.textContent = (name || "?").trim().charAt(0).toUpperCase() || "?";
       }
-      messagesEl.appendChild(div);
-      messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
-    usernameInput.addEventListener("input", () => {
-      const isAkaza = usernameInput.value.trim().toLowerCase() === "akaza";
-      adminKeyInput.style.display = isAkaza ? "block" : "none";
-      adminKeyInput.required = isAkaza;
-    });
-
-    function activateSession(sessionData) {
-      myProfile = sessionData;
-      meBadge.textContent = sessionData.isAdmin
-        ? `ADMIN: ${sessionData.username}`
-        : `Device: ${sessionData.username}`;
-      if (sessionData.isAdmin) {
-        meBadge.classList.add("admin-badge");
-        cmdHint.style.display = "block";
-      }
-      messagesEl.innerHTML = "";
-      if (Array.isArray(sessionData.history)) {
-        sessionData.history.forEach(renderMessage);
-      }
-      loginOverlay.style.display = "none";
-      messageInput.disabled = false;
-      sendBtn.disabled = false;
-      messageInput.focus();
+    function applyCurrentUser(profile) {
+      currentUser = profile;
+      myDisplayName.textContent = profile.displayName || profile.username;
+      myUsernameHandle.textContent = "@" + profile.username;
+      renderAvatarContent(myAvatarBox, profile.displayName || profile.username, profile.avatar, profile.accentColor);
+      adminCmdBox.style.display = profile.isAdmin ? "block" : "none";
+      authOverlay.style.display = "none";
+      chatTextInput.disabled = false;
+      sendMsgBtn.disabled = false;
+      chatTextInput.focus();
     }
 
-    socket.on("connect", () => {
-      socket.emit("auth device", { deviceId }, (res) => {
-        if (res && res.ok) {
-          activateSession(res);
-        }
+    function renderMessage(msg) {
+      if (msg.system) {
+        const div = document.createElement("div");
+        div.className = "sys-line";
+        div.textContent = `[${msg.time || ""}] ${msg.displayName || msg.user}: ${msg.text || ""}`;
+        messagesScroll.appendChild(div);
+        messagesScroll.scrollTop = messagesScroll.scrollHeight;
+        return;
+      }
+
+      const isMentioned = currentUser && Array.isArray(msg.mentions) &&
+        msg.mentions.some((m) => m.toLowerCase() === currentUser.username.toLowerCase());
+
+      const row = document.createElement("div");
+      row.className = "msg-row" + (isMentioned ? " mentioned-me" : "");
+
+      const avDiv = document.createElement("div");
+      avDiv.className = "avatar-circle";
+      renderAvatarContent(avDiv, msg.displayName || msg.user, msg.avatar, msg.accentColor);
+
+      const bodyDiv = document.createElement("div");
+      bodyDiv.className = "msg-body";
+
+      const authorColor = msg.accentColor || "#5865f2";
+      const adminChip = msg.isAdmin ? `<span class="role-chip">ADMIN</span>` : "";
+
+      let bodyHtml = `
+        <div class="msg-head">
+          <span class="msg-author" data-tag="${escapeHtml(msg.user)}" style="color:${escapeHtml(authorColor)}">${escapeHtml(msg.displayName || msg.user)}</span>
+          <span class="msg-tag">@${escapeHtml(msg.user)}</span>
+          ${adminChip}
+          <span class="msg-time">${escapeHtml(msg.time || "")}</span>
+        </div>
+      `;
+
+      if (msg.text) {
+        bodyHtml += `<div class="msg-text">${formatMentions(msg.text)}</div>`;
+      }
+      if (msg.image) {
+        bodyHtml += `<img class="msg-img" src="${escapeHtml(msg.image)}" alt="Imagine în chat" onclick="window.open(this.src, '_blank')" />`;
+      }
+
+      bodyDiv.innerHTML = bodyHtml;
+      bodyDiv.querySelectorAll(".msg-author").forEach((el) => {
+        el.addEventListener("click", () => insertMention(el.dataset.tag));
       });
+
+      row.appendChild(avDiv);
+      row.appendChild(bodyDiv);
+      messagesScroll.appendChild(row);
+      messagesScroll.scrollTop = messagesScroll.scrollHeight;
+    }
+
+    function insertMention(username) {
+      if (!username || chatTextInput.disabled) return;
+      const prefix = chatTextInput.value && !chatTextInput.value.endsWith(" ") ? " " : "";
+      chatTextInput.value += `${prefix}@${username} `;
+      chatTextInput.focus();
+    }
+
+    // Tabs Login / Register
+    tabLogin.addEventListener("click", () => {
+      authMode = "login";
+      tabLogin.classList.add("active");
+      tabRegister.classList.remove("active");
+      authTitle.textContent = "Autentificare în cont";
+      authSubmitBtn.textContent = "Intră în cont";
+      authError.textContent = "";
     });
 
-    loginForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      errorMsg.textContent = "";
+    tabRegister.addEventListener("click", () => {
+      authMode = "register";
+      tabRegister.classList.add("active");
+      tabLogin.classList.remove("active");
+      authTitle.textContent = "Creează un cont nou";
+      authSubmitBtn.textContent = "Înregistrează contul";
+      authError.textContent = "";
+    });
 
-      socket.emit("auth device", {
-        deviceId,
-        rawUsername: usernameInput.value,
-        adminKey: adminKeyInput.value
-      }, (res) => {
+    authUser.addEventListener("input", () => {
+      const isAkaza = authUser.value.trim().toLowerCase() === "akaza";
+      adminKeyField.style.display = isAkaza ? "flex" : "none";
+    });
+
+    function performAuth(mode, username, password, adminKey, silentAuto) {
+      const eventName = mode === "register" ? "register account" : "login account";
+      socket.emit(eventName, { username, password, adminKey }, (res) => {
         if (!res || !res.ok) {
-          errorMsg.textContent = (res && res.error) || "Eroare la conectare.";
+          if (!silentAuto) {
+            authError.textContent = (res && res.error) || "Eroare la autentificare.";
+          }
           return;
         }
-        activateSession(res);
+        localStorage.setItem(SAVED_CREDS_KEY, JSON.stringify({ username, password, adminKey }));
+        messagesScroll.innerHTML = "";
+        if (Array.isArray(res.history)) {
+          res.history.forEach(renderMessage);
+        }
+        applyCurrentUser(res.profile);
+      });
+    }
+
+    authForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      authError.textContent = "";
+      performAuth(authMode, authUser.value, authPass.value, authAdminKey.value, false);
+    });
+
+    socket.on("connect", () => {
+      try {
+        const raw = localStorage.getItem(SAVED_CREDS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.username && parsed?.password) {
+            performAuth("login", parsed.username, parsed.password, parsed.adminKey || "", true);
+          }
+        }
+      } catch (_) {}
+    });
+
+    logoutBtn.addEventListener("click", () => {
+      localStorage.removeItem(SAVED_CREDS_KEY);
+      window.location.reload();
+    });
+
+    // Personalizare profil
+    openProfileBtn.addEventListener("click", () => {
+      if (!currentUser) return;
+      profDisplay.value = currentUser.displayName || currentUser.username;
+      profBio.value = currentUser.bio || "";
+      profColor.value = currentUser.accentColor || "#5865f2";
+      profAvatarUrl.value = currentUser.avatar && currentUser.avatar.startsWith("http") ? currentUser.avatar : "";
+      pendingAvatarData = "";
+      profAvatarFile.value = "";
+      profileOverlay.style.display = "flex";
+    });
+
+    closeProfileBtn.addEventListener("click", () => {
+      profileOverlay.style.display = "none";
+    });
+
+    profAvatarFile.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingAvatarData = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
+    });
+
+    profileForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const chosenAvatar = pendingAvatarData || profAvatarUrl.value.trim() || currentUser.avatar || "";
+      socket.emit("update profile", {
+        displayName: profDisplay.value,
+        bio: profBio.value,
+        color: profColor.value,
+        accentColor: profColor.value,
+        avatar: chosenAvatar
+      }, (res) => {
+        if (res && res.ok) {
+          applyCurrentUser(res.profile);
+          profileOverlay.style.display = "none";
+        }
       });
     });
 
-    document.getElementById("chatForm").addEventListener("submit", (e) => {
+    // Trimitere imagini în chat
+    pickImageBtn.addEventListener("click", () => {
+      if (!chatTextInput.disabled) chatImageInput.click();
+    });
+
+    chatImageInput.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        pendingImageData = String(reader.result || "");
+        attachThumb.src = pendingImageData;
+        attachLabel.textContent = file.name;
+        attachPreview.style.display = "flex";
+      };
+      reader.readAsDataURL(file);
+    });
+
+    clearAttachBtn.addEventListener("click", () => {
+      pendingImageData = "";
+      chatImageInput.value = "";
+      attachPreview.style.display = "none";
+    });
+
+    composerForm.addEventListener("submit", (e) => {
       e.preventDefault();
-      if (!myProfile || !messageInput.value.trim()) return;
-      socket.emit("chat message", messageInput.value);
-      messageInput.value = "";
+      if (!currentUser) return;
+      const txt = chatTextInput.value.trim();
+      if (!txt && !pendingImageData) return;
+
+      socket.emit("chat message", {
+        text: txt,
+        image: pendingImageData
+      });
+
+      chatTextInput.value = "";
+      pendingImageData = "";
+      chatImageInput.value = "";
+      attachPreview.style.display = "none";
     });
 
-    socket.on("chat message", (msgObj) => {
-      if (!myProfile) return;
-      renderMessage(msgObj);
+    socket.on("chat message", (msg) => {
+      if (!currentUser) return;
+      renderMessage(msg);
     });
 
-    socket.on("room users", (users) => {
-      usersList.innerHTML = "";
+    socket.on("users update", (users) => {
+      membersList.innerHTML = "";
       users.forEach((u) => {
         const item = document.createElement("div");
-        item.className = "online-user";
-        const badges = [
-          u.isAdmin ? `<span class="tag-admin">ADMIN</span>` : "",
-          u.muted ? `<span class="tag-muted">MUTED</span>` : ""
-        ].join("");
-        item.innerHTML = `<div class="user-left"><span class="dot"></span><span>${u.username}</span></div><div>${badges}</div>`;
-        usersList.appendChild(item);
+        item.className = "member-item";
+        item.title = `Click pentru @${u.username}`;
+
+        const avWrap = document.createElement("div");
+        avWrap.className = "m-avatar-wrap";
+
+        const av = document.createElement("div");
+        av.className = "m-avatar";
+        renderAvatarContent(av, u.displayName || u.username, u.avatar, u.accentColor);
+
+        const dot = document.createElement("span");
+        dot.className = "status-dot" + (u.online ? " online" : "");
+
+        avWrap.appendChild(av);
+        avWrap.appendChild(dot);
+
+        const meta = document.createElement("div");
+        meta.className = "m-meta";
+        const adminBadge = u.isAdmin ? ` <span class="role-chip">ADMIN</span>` : "";
+        const muteBadge = u.muted ? ` <span class="muted-pill">MUTED</span>` : "";
+        meta.innerHTML = `
+          <div class="m-name" style="color:${escapeHtml(u.accentColor || "#f2f3f5")}">${escapeHtml(u.displayName || u.username)}${adminBadge}${muteBadge}</div>
+          <div class="m-bio">${escapeHtml(u.bio || "@" + u.username)}</div>
+        `;
+
+        item.appendChild(avWrap);
+        item.appendChild(meta);
+        item.addEventListener("click", () => insertMention(u.username));
+        membersList.appendChild(item);
       });
     });
 
     socket.on("kicked", (reason) => {
-      localStorage.removeItem(DEVICE_STORAGE_KEY);
-      myProfile = null;
-      messageInput.disabled = true;
-      sendBtn.disabled = true;
-      errorMsg.textContent = reason || "Ai fost scos de pe site.";
-      loginOverlay.style.display = "flex";
+      localStorage.removeItem(SAVED_CREDS_KEY);
+      currentUser = null;
+      chatTextInput.disabled = true;
+      sendMsgBtn.disabled = true;
+      authError.textContent = reason || "Ai fost scos din conversație.";
+      authOverlay.style.display = "flex";
     });
   </script>
 </body>
