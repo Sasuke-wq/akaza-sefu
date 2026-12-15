@@ -3,16 +3,21 @@ const http = require("http");
 const { Server } = require("socket.io");
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, {
+  maxHttpBufferSize: 6e6 // Permite imagini până la ~6MB prin Socket.IO
+});
 
 const PORT = process.env.PORT || 3000;
 const MAIN_ROOM = "global";
 const ADMIN_USERNAME = "akaza";
 const ADMIN_KEY = process.env.ADMIN_KEY || "akaza_secret_2026";
-const HISTORY_FILE = path.join(__dirname, "messages.json");
+
+const USERS_FILE = path.join(__dirname, "users.json");
+const MESSAGES_FILE = path.join(__dirname, "messages.json");
 
 app.use(express.static(__dirname));
 
@@ -20,314 +25,466 @@ app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "index.html"));
 });
 
-// Încarcă mesajele salvate permanent din messages.json
-function loadHistory() {
+function readJsonArray(filePath) {
   try {
-    if (fs.existsSync(HISTORY_FILE)) {
-      const raw = fs.readFileSync(HISTORY_FILE, "utf8");
-      const parsed = JSON.parse(raw);
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
       if (Array.isArray(parsed)) return parsed;
     }
   } catch (err) {
-    console.error("Eroare la citirea istoricului:", err);
+    console.error("Eroare la citirea fișierului:", filePath, err);
   }
   return [];
 }
 
-let messageHistory = loadHistory();
-
-function saveMessage(msgObj) {
-  messageHistory.push(msgObj);
+function writeJsonArray(filePath, data) {
   try {
-    fs.writeFileSync(HISTORY_FILE, JSON.stringify(messageHistory, null, 2), "utf8");
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf8");
   } catch (err) {
-    console.error("Eroare la salvarea mesajului:", err);
+    console.error("Eroare la scrierea fișierului:", filePath, err);
   }
 }
 
-// deviceId -> { username, isAdmin, mutedUntil }
-const deviceProfiles = new Map();
-// socket.id -> deviceId
-const socketToDevice = new Map();
-// Referință către loop-ul de spam activ al adminului
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!storedHash || !storedHash.includes(":")) return false;
+  const [salt, originalHex] = storedHash.split(":");
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  const originalBuf = Buffer.from(originalHex, "hex");
+  if (derivedBuf.length !== originalBuf.length) return false;
+  return crypto.timingSafeEqual(derivedBuf, originalBuf);
+}
+
+// users.json: [{ username, passwordHash, isAdmin, displayName, bio, avatar, accentColor }]
+let usersDb = readJsonArray(USERS_FILE);
+let messageHistory = readJsonArray(MESSAGES_FILE);
+
+// Inițializează automat contul admin "akaza" dacă nu există încă
+function ensureAdminAccount() {
+  const exists = usersDb.find((u) => u.username.toLowerCase() === ADMIN_USERNAME);
+  if (!exists) {
+    usersDb.push({
+      username: ADMIN_USERNAME,
+      passwordHash: hashPassword(ADMIN_KEY),
+      isAdmin: true,
+      displayName: "Akaza",
+      bio: "Admin principal",
+      avatar: "",
+      accentColor: "#faa61a"
+    });
+    writeJsonArray(USERS_FILE, usersDb);
+  }
+}
+ensureAdminAccount();
+
+function sanitizePublicUser(u, onlineSet, mutedMap) {
+  const mutedUntil = mutedMap.get(u.username.toLowerCase()) || 0;
+  return {
+    username: u.username,
+    displayName: u.displayName || u.username,
+    bio: u.bio || "",
+    avatar: u.avatar || "",
+    accentColor: u.accentColor || (u.isAdmin ? "#faa61a" : "#5865f2"),
+    isAdmin: Boolean(u.isAdmin),
+    online: onlineSet.has(u.username.toLowerCase()),
+    muted: Boolean(!u.isAdmin && mutedUntil > Date.now())
+  };
+}
+
+function saveMessage(msgObj) {
+  messageHistory.push(msgObj);
+  if (messageHistory.length > 500) {
+    messageHistory = messageHistory.slice(-500);
+  }
+  writeJsonArray(MESSAGES_FILE, messageHistory);
+}
+
+// socket.id -> username
+const socketToUser = new Map();
+// usernameLower -> mutedUntil timestamp
+const mutedUntilMap = new Map();
+
 let activeSpamTimer = null;
+let activeSpamInfo = null;
 
 function stopSpamLoop() {
   if (activeSpamTimer) {
     clearInterval(activeSpamTimer);
     activeSpamTimer = null;
   }
+  const prev = activeSpamInfo;
+  activeSpamInfo = null;
+  return prev;
 }
 
-function getOnlineList() {
-  const users = [];
-  const seenDevices = new Set();
+function getOnlineUsernamesLower() {
+  const set = new Set();
+  for (const uname of socketToUser.values()) {
+    set.add(uname.toLowerCase());
+  }
+  return set;
+}
 
-  for (const [, devId] of socketToDevice.entries()) {
-    if (seenDevices.has(devId)) continue;
-    const profile = deviceProfiles.get(devId);
-    if (profile) {
-      seenDevices.add(devId);
-      const isMuted = profile.mutedUntil && profile.mutedUntil > Date.now();
-      users.push({
-        username: profile.username,
-        isAdmin: profile.isAdmin,
-        muted: Boolean(isMuted)
-      });
+function broadcastUsersState() {
+  const onlineSet = getOnlineUsernamesLower();
+  const payload = usersDb.map((u) => sanitizePublicUser(u, onlineSet, mutedUntilMap));
+  io.to(MAIN_ROOM).emit("users update", payload);
+}
+
+function getSocketsByUsername(targetLower) {
+  const list = [];
+  for (const [sockId, uname] of socketToUser.entries()) {
+    if (uname.toLowerCase() === targetLower) {
+      list.push(sockId);
     }
   }
-  return users;
-}
-
-function broadcastOnlineUsers() {
-  io.to(MAIN_ROOM).emit("room users", getOnlineList());
-}
-
-function findDeviceByUsername(targetName) {
-  const lower = (targetName || "").trim().toLowerCase();
-  for (const [devId, profile] of deviceProfiles.entries()) {
-    if (profile.username.toLowerCase() === lower) {
-      return { devId, profile };
-    }
-  }
-  return null;
-}
-
-function getActiveSocketsForDevice(devId) {
-  const sockets = [];
-  for (const [sockId, mappedDevId] of socketToDevice.entries()) {
-    if (mappedDevId === devId) {
-      sockets.push(sockId);
-    }
-  }
-  return sockets;
+  return list;
 }
 
 io.on("connection", (socket) => {
-  socket.on("auth device", ({ deviceId, rawUsername, adminKey }, callback) => {
-    const cleanDeviceId = (deviceId || "").trim();
-    if (!cleanDeviceId || cleanDeviceId.length < 8) {
-      return callback?.({ ok: false, error: "Device ID invalid." });
-    }
+  // Înregistrare cont nou cu username + parolă
+  socket.on("register account", ({ username, password, adminKey }, callback) => {
+    const cleanUser = (username || "").trim();
+    const cleanPass = password || "";
 
-    const existingProfile = deviceProfiles.get(cleanDeviceId);
-
-    if (existingProfile) {
-      socketToDevice.set(socket.id, cleanDeviceId);
-      socket.join(MAIN_ROOM);
-      broadcastOnlineUsers();
-
-      return callback?.({
-        ok: true,
-        username: existingProfile.username,
-        isAdmin: existingProfile.isAdmin,
-        mutedUntil: existingProfile.mutedUntil || 0,
-        history: messageHistory
-      });
-    }
-
-    const cleanName = (rawUsername || "").trim();
-    if (cleanName.length < 2 || cleanName.length > 20) {
-      return callback?.({ ok: false, error: "Username-ul trebuie să aibă între 2 și 20 de caractere." });
-    }
-
-    const wantsAdminName = cleanName.toLowerCase() === ADMIN_USERNAME;
-    if (wantsAdminName && (adminKey || "").trim() !== ADMIN_KEY) {
+    if (!/^[a-zA-Z0-9_.-]{2,20}$/.test(cleanUser)) {
       return callback?.({
         ok: false,
-        error: "Numele 'akaza' este rezervat exclusiv adminului."
+        error: "Username-ul trebuie să aibă 2-20 caractere (litere, cifre, _, ., -)."
+      });
+    }
+    if (cleanPass.length < 4) {
+      return callback?.({
+        ok: false,
+        error: "Parola trebuie să aibă cel puțin 4 caractere."
       });
     }
 
-    for (const [otherDevId, profile] of deviceProfiles.entries()) {
-      if (otherDevId !== cleanDeviceId && profile.username.toLowerCase() === cleanName.toLowerCase()) {
+    const lower = cleanUser.toLowerCase();
+    if (lower === ADMIN_USERNAME) {
+      if ((adminKey || "").trim() !== ADMIN_KEY) {
         return callback?.({
           ok: false,
-          error: "Acest username este deja folosit de alt device."
+          error: "Contul 'akaza' necesită cheia validă de admin."
+        });
+      }
+      const existingAdmin = usersDb.find((u) => u.username.toLowerCase() === ADMIN_USERNAME);
+      if (existingAdmin) {
+        return callback?.({
+          ok: false,
+          error: "Contul 'akaza' există deja. Folosește tab-ul Autentificare."
         });
       }
     }
 
-    const finalUsername = wantsAdminName ? ADMIN_USERNAME : cleanName;
-    const isAdmin = wantsAdminName;
+    if (usersDb.some((u) => u.username.toLowerCase() === lower)) {
+      return callback?.({
+        ok: false,
+        error: "Acest username este deja înregistrat."
+      });
+    }
 
-    const newProfile = {
-      username: finalUsername,
+    const isAdmin = lower === ADMIN_USERNAME;
+    const newUser = {
+      username: isAdmin ? ADMIN_USERNAME : cleanUser,
+      passwordHash: hashPassword(cleanPass),
       isAdmin,
-      mutedUntil: 0
+      displayName: isAdmin ? "Akaza" : cleanUser,
+      bio: isAdmin ? "Admin principal" : "Membru nou",
+      avatar: "",
+      accentColor: isAdmin ? "#faa61a" : "#5865f2"
     };
 
-    deviceProfiles.set(cleanDeviceId, newProfile);
-    socketToDevice.set(socket.id, cleanDeviceId);
-    socket.join(MAIN_ROOM);
+    usersDb.push(newUser);
+    writeJsonArray(USERS_FILE, usersDb);
 
-    broadcastOnlineUsers();
+    socketToUser.set(socket.id, newUser.username);
+    socket.join(MAIN_ROOM);
+    broadcastUsersState();
 
     const joinMsg = {
-      user: "Sistem",
-      text: `${finalUsername} a intrat pe chat.`,
+      id: crypto.randomUUID(),
+      user: newUser.username,
+      displayName: newUser.displayName,
+      avatar: newUser.avatar,
+      accentColor: newUser.accentColor,
+      isAdmin: newUser.isAdmin,
+      text: `s-a alăturat conversației.`,
+      image: "",
+      mentions: [],
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       system: true
     };
     saveMessage(joinMsg);
     io.to(MAIN_ROOM).emit("chat message", joinMsg);
 
+    const onlineSet = getOnlineUsernamesLower();
     callback?.({
       ok: true,
-      username: finalUsername,
-      isAdmin,
-      mutedUntil: 0,
+      profile: sanitizePublicUser(newUser, onlineSet, mutedUntilMap),
       history: messageHistory
     });
   });
 
-  socket.on("chat message", (rawText) => {
-    const devId = socketToDevice.get(socket.id);
-    const profile = devId ? deviceProfiles.get(devId) : null;
-    if (!profile) return;
+  // Autentificare cont existent cu username + parolă
+  socket.on("login account", ({ username, password, adminKey }, callback) => {
+    const cleanUser = (username || "").trim();
+    const cleanPass = password || "";
+    const lower = cleanUser.toLowerCase();
 
-    const text = (rawText || "").trim();
-    if (!text) return;
+    const found = usersDb.find((u) => u.username.toLowerCase() === lower);
+    if (!found) {
+      return callback?.({ ok: false, error: "Contul nu există. Creează unul nou." });
+    }
 
-    if (!profile.isAdmin && profile.mutedUntil && profile.mutedUntil > Date.now()) {
-      const remainingSec = Math.ceil((profile.mutedUntil - Date.now()) / 1000);
+    const passwordValid = verifyPassword(cleanPass, found.passwordHash);
+    const adminKeyValid = found.isAdmin && (adminKey || "").trim() === ADMIN_KEY;
+
+    if (!passwordValid && !adminKeyValid) {
+      return callback?.({ ok: false, error: "Parolă incorectă." });
+    }
+
+    socketToUser.set(socket.id, found.username);
+    socket.join(MAIN_ROOM);
+    broadcastUsersState();
+
+    const onlineSet = getOnlineUsernamesLower();
+    callback?.({
+      ok: true,
+      profile: sanitizePublicUser(found, onlineSet, mutedUntilMap),
+      history: messageHistory
+    });
+  });
+
+  // Personalizare profil (displayName, bio, avatar, accentColor)
+  socket.on("update profile", ({ displayName, bio, avatar, accentColor }, callback) => {
+    const currentUsername = socketToUser.get(socket.id);
+    if (!currentUsername) return callback?.({ ok: false, error: "Neautentificat." });
+
+    const userObj = usersDb.find((u) => u.username.toLowerCase() === currentUsername.toLowerCase());
+    if (!userObj) return callback?.({ ok: false, error: "Utilizator negăsit." });
+
+    const cleanDisplay = (displayName || "").trim().slice(0, 24) || userObj.username;
+    const cleanBio = (bio || "").trim().slice(0, 120);
+    const cleanAccent = /^#[0-9a-fA-F]{6}$/.test((accentColor || "").trim())
+      ? accentColor.trim()
+      : userObj.accentColor || "#5865f2";
+
+    let cleanAvatar = userObj.avatar || "";
+    if (typeof avatar === "string") {
+      const trimmedAv = avatar.trim();
+      if (trimmedAv === "") {
+        cleanAvatar = "";
+      } else if (trimmedAv.startsWith("data:image/") && trimmedAv.length < 2_500_000) {
+        cleanAvatar = trimmedAv;
+      } else if (/^https?:\/\/.+/i.test(trimmedAv) && trimmedAv.length < 500) {
+        cleanAvatar = trimmedAv;
+      }
+    }
+
+    userObj.displayName = cleanDisplay;
+    userObj.bio = cleanBio;
+    userObj.avatar = cleanAvatar;
+    userObj.accentColor = cleanAccent;
+    writeJsonArray(USERS_FILE, usersDb);
+
+    broadcastUsersState();
+
+    const onlineSet = getOnlineUsernamesLower();
+    callback?.({
+      ok: true,
+      profile: sanitizePublicUser(userObj, onlineSet, mutedUntilMap)
+    });
+  });
+
+  // Trimitere mesaj text și/sau poză + @mențiuni
+  socket.on("chat message", ({ text, image }, callback) => {
+    const currentUsername = socketToUser.get(socket.id);
+    if (!currentUsername) return;
+
+    const userObj = usersDb.find((u) => u.username.toLowerCase() === currentUsername.toLowerCase());
+    if (!userObj) return;
+
+    const cleanText = (text || "").trim();
+    let cleanImage = "";
+    if (typeof image === "string" && image.trim()) {
+      const imgTrim = image.trim();
+      if (imgTrim.startsWith("data:image/") && imgTrim.length < 5_000_000) {
+        cleanImage = imgTrim;
+      } else if (/^https?:\/\/.+/i.test(imgTrim) && imgTrim.length < 600) {
+        cleanImage = imgTrim;
+      }
+    }
+
+    if (!cleanText && !cleanImage) return;
+
+    // Verificare mute
+    const muteExpiry = mutedUntilMap.get(userObj.username.toLowerCase()) || 0;
+    if (!userObj.isAdmin && muteExpiry > Date.now()) {
+      const remSec = Math.ceil((muteExpiry - Date.now()) / 1000);
       socket.emit("chat message", {
+        id: crypto.randomUUID(),
         user: "Sistem",
-        text: `Ai mute! Mai ai ${remainingSec}s până poți scrie din nou.`,
+        displayName: "Sistem",
+        text: `Ai mute! Mai ai ${remSec}s până poți trimite mesaje.`,
+        image: "",
+        mentions: [],
         time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         system: true
       });
       return;
     }
 
-    if (text.startsWith("/")) {
-      if (!profile.isAdmin) {
+    // Comenzi admin (doar pentru akaza)
+    if (cleanText.startsWith("/") && !cleanImage) {
+      if (!userObj.isAdmin) {
         socket.emit("chat message", {
+          id: crypto.randomUUID(),
           user: "Sistem",
+          displayName: "Sistem",
           text: "Doar adminul (akaza) poate folosi comenzi.",
+          image: "",
+          mentions: [],
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           system: true
         });
         return;
       }
 
-      const parts = text.split(/\s+/);
+      const parts = cleanText.split(/\s+/);
       const cmd = parts[0].toLowerCase();
 
       if (cmd === "/mute") {
-        const targetName = parts[1];
+        const target = (parts[1] || "").trim().toLowerCase();
         const seconds = parseInt(parts[2], 10);
-        if (!targetName || isNaN(seconds) || seconds <= 0) {
+        const targetUser = usersDb.find((u) => u.username.toLowerCase() === target);
+
+        if (!targetUser || targetUser.isAdmin || isNaN(seconds) || seconds <= 0) {
           socket.emit("chat message", {
+            id: crypto.randomUUID(),
             user: "Sistem",
-            text: "Folosire: /mute nume secunde",
+            displayName: "Sistem",
+            text: "Folosire: /mute username secunde",
+            image: "",
+            mentions: [],
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             system: true
           });
           return;
         }
 
-        const found = findDeviceByUsername(targetName);
-        if (!found || found.profile.isAdmin) {
-          socket.emit("chat message", {
-            user: "Sistem",
-            text: "Utilizator negăsit sau nu poate fi moderat.",
-            time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-            system: true
-          });
-          return;
-        }
+        mutedUntilMap.set(targetUser.username.toLowerCase(), Date.now() + seconds * 1000);
+        broadcastUsersState();
 
-        found.profile.mutedUntil = Date.now() + seconds * 1000;
-        deviceProfiles.set(found.devId, found.profile);
-        broadcastOnlineUsers();
-
-        const muteMsg = {
+        const sysMsg = {
+          id: crypto.randomUUID(),
           user: "Sistem",
-          text: `${found.profile.username} a primit mute ${seconds}s de la akaza.`,
+          displayName: "Sistem",
+          text: `${targetUser.displayName || targetUser.username} a primit mute ${seconds}s.`,
+          image: "",
+          mentions: [],
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           system: true
         };
-        saveMessage(muteMsg);
-        io.to(MAIN_ROOM).emit("chat message", muteMsg);
+        saveMessage(sysMsg);
+        io.to(MAIN_ROOM).emit("chat message", sysMsg);
         return;
       }
 
       if (cmd === "/unmute") {
-        const targetName = parts[1];
-        const found = findDeviceByUsername(targetName);
-        if (!found) {
+        const target = (parts[1] || "").trim().toLowerCase();
+        const targetUser = usersDb.find((u) => u.username.toLowerCase() === target);
+        if (!targetUser) {
           socket.emit("chat message", {
+            id: crypto.randomUUID(),
             user: "Sistem",
+            displayName: "Sistem",
             text: "Utilizator negăsit.",
+            image: "",
+            mentions: [],
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             system: true
           });
           return;
         }
 
-        found.profile.mutedUntil = 0;
-        deviceProfiles.set(found.devId, found.profile);
-        broadcastOnlineUsers();
+        mutedUntilMap.delete(targetUser.username.toLowerCase());
+        broadcastUsersState();
 
-        const unmuteMsg = {
+        const sysMsg = {
+          id: crypto.randomUUID(),
           user: "Sistem",
-          text: `${found.profile.username} a primit unmute de la akaza.`,
+          displayName: "Sistem",
+          text: `${targetUser.displayName || targetUser.username} a primit unmute.`,
+          image: "",
+          mentions: [],
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           system: true
         };
-        saveMessage(unmuteMsg);
-        io.to(MAIN_ROOM).emit("chat message", unmuteMsg);
+        saveMessage(sysMsg);
+        io.to(MAIN_ROOM).emit("chat message", sysMsg);
         return;
       }
 
       if (cmd === "/kick") {
-        const targetName = parts[1];
-        const found = findDeviceByUsername(targetName);
-        if (!found || found.profile.isAdmin) {
+        const target = (parts[1] || "").trim().toLowerCase();
+        const targetUser = usersDb.find((u) => u.username.toLowerCase() === target);
+        if (!targetUser || targetUser.isAdmin) {
           socket.emit("chat message", {
+            id: crypto.randomUUID(),
             user: "Sistem",
+            displayName: "Sistem",
             text: "Utilizator negăsit sau nu poate fi scos.",
+            image: "",
+            mentions: [],
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             system: true
           });
           return;
         }
 
-        const targetSockets = getActiveSocketsForDevice(found.devId);
-        deviceProfiles.delete(found.devId);
-
-        for (const sId of targetSockets) {
-          socketToDevice.delete(sId);
+        const sockIds = getSocketsByUsername(targetUser.username.toLowerCase());
+        for (const sId of sockIds) {
+          socketToUser.delete(sId);
           const sObj = io.sockets.sockets.get(sId);
           if (sObj) {
-            sObj.emit("kicked", "Ai fost scos de pe chat de către admin (akaza).");
+            sObj.emit("kicked", "Ai fost scos din conversație de către admin (akaza).");
             sObj.disconnect(true);
           }
         }
+        broadcastUsersState();
 
-        broadcastOnlineUsers();
-
-        const kickMsg = {
+        const sysMsg = {
+          id: crypto.randomUUID(),
           user: "Sistem",
-          text: `${found.profile.username} a fost scos de pe chat de către akaza.`,
+          displayName: "Sistem",
+          text: `${targetUser.displayName || targetUser.username} a fost scos de pe chat.`,
+          image: "",
+          mentions: [],
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           system: true
         };
-        saveMessage(kickMsg);
-        io.to(MAIN_ROOM).emit("chat message", kickMsg);
+        saveMessage(sysMsg);
+        io.to(MAIN_ROOM).emit("chat message", sysMsg);
         return;
       }
 
-      // /spam <delay_ms> <mesaj...>
       if (cmd === "/spam") {
         const delayMs = parseInt(parts[1], 10);
-        const spamText = text.replace(/^\/spam\s+\d+\s*/i, "").trim();
-
+        const spamText = cleanText.replace(/^\/spam\s+\d+\s*/i, "").trim();
         if (isNaN(delayMs) || delayMs < 100 || delayMs > 60000 || !spamText) {
           socket.emit("chat message", {
+            id: crypto.randomUUID(),
             user: "Sistem",
-            text: "Folosire: /spam delay_ms mesaj (ex: /spam 500 salut, minim 100ms). Folosește /stopspam pentru oprire.",
+            displayName: "Sistem",
+            text: "Folosire: /spam delay_ms mesaj | Oprire: /stopspam",
+            image: "",
+            mentions: [],
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             system: true
           });
@@ -335,61 +492,93 @@ io.on("connection", (socket) => {
         }
 
         stopSpamLoop();
+        activeSpamInfo = { delayMs, text: spamText };
 
-        const emitSpamOnce = () => {
+        socket.emit("chat message", {
+          id: crypto.randomUUID(),
+          user: "Sistem",
+          displayName: "Sistem",
+          text: `Spam pornit la fiecare ${delayMs}ms. Scrie /stopspam pentru a opri.`,
+          image: "",
+          mentions: [],
+          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          system: true
+        });
+
+        const sendOnce = () => {
           const spamMsg = {
-            user: profile.username,
+            id: crypto.randomUUID(),
+            user: userObj.username,
+            displayName: userObj.displayName || userObj.username,
+            avatar: userObj.avatar || "",
+            accentColor: userObj.accentColor || "#faa61a",
+            isAdmin: true,
             text: spamText,
+            image: "",
+            mentions: [],
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-            system: false,
-            isAdmin: true
+            system: false
           };
           saveMessage(spamMsg);
           io.to(MAIN_ROOM).emit("chat message", spamMsg);
         };
 
-        emitSpamOnce();
-        activeSpamTimer = setInterval(emitSpamOnce, delayMs);
+        sendOnce();
+        activeSpamTimer = setInterval(sendOnce, delayMs);
         return;
       }
 
       if (cmd === "/stopspam") {
-        stopSpamLoop();
+        const prev = stopSpamLoop();
         socket.emit("chat message", {
+          id: crypto.randomUUID(),
           user: "Sistem",
-          text: "Spam-ul a fost oprit.",
+          displayName: "Sistem",
+          text: prev ? `Spam-ul ("${prev.text}") a fost oprit.` : "Nu rulează niciun spam.",
+          image: "",
+          mentions: [],
           time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           system: true
         });
         return;
       }
-
-      socket.emit("chat message", {
-        user: "Sistem",
-        text: "Comenzi: /spam delay_ms mesaj | /stopspam | /mute user sec | /unmute user | /kick user",
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        system: true
-      });
-      return;
     }
 
-    const chatMsg = {
-      user: profile.username,
-      text,
+    // Extrage @mențiuni valide
+    const mentionMatches = [...cleanText.matchAll(/@([a-zA-Z0-9_.-]{2,20})/g)];
+    const mentions = [];
+    for (const m of mentionMatches) {
+      const candidate = m[1].toLowerCase();
+      const matchedUser = usersDb.find((u) => u.username.toLowerCase() === candidate);
+      if (matchedUser && !mentions.includes(matchedUser.username)) {
+        mentions.push(matchedUser.username);
+      }
+    }
+
+    const msgObj = {
+      id: crypto.randomUUID(),
+      user: userObj.username,
+      displayName: userObj.displayName || userObj.username,
+      avatar: userObj.avatar || "",
+      accentColor: userObj.accentColor || "#5865f2",
+      isAdmin: Boolean(userObj.isAdmin),
+      text: cleanText,
+      image: cleanImage,
+      mentions,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      system: false,
-      isAdmin: profile.isAdmin
+      system: false
     };
-    saveMessage(chatMsg);
-    io.to(MAIN_ROOM).emit("chat message", chatMsg);
+
+    saveMessage(msgObj);
+    io.to(MAIN_ROOM).emit("chat message", msgObj);
+    callback?.({ ok: true });
   });
 
   socket.on("disconnect", () => {
-    const devId = socketToDevice.get(socket.id);
-    if (!devId) return;
-
-    socketToDevice.delete(socket.id);
-    broadcastOnlineUsers();
+    const uname = socketToUser.get(socket.id);
+    if (!uname) return;
+    socketToUser.delete(socket.id);
+    broadcastUsersState();
   });
 });
 
