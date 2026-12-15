@@ -3,12 +3,13 @@ const http = require("http");
 const { Server } = require("socket.io");
 const path = require("path");
 const fs = require("fs");
+const fsp = require("fs/promises");
 const crypto = require("crypto");
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  maxHttpBufferSize: 6e6
+  maxHttpBufferSize: 3e6
 });
 
 const PORT = process.env.PORT || 3000;
@@ -25,7 +26,7 @@ app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "index.html"));
 });
 
-function readJsonArray(filePath) {
+function readJsonArraySync(filePath) {
   try {
     if (fs.existsSync(filePath)) {
       const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -37,12 +38,17 @@ function readJsonArray(filePath) {
   return [];
 }
 
-function writeJsonArray(filePath, data) {
-  try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf8");
-  } catch (err) {
-    console.error("Eroare la scrierea fișierului:", filePath, err);
-  }
+// Scriere asincronă coadată ca să nu blocheze event loop-ul la spam
+const writeQueues = new Map();
+function queueJsonWrite(filePath, data) {
+  const snapshot = JSON.stringify(data, null, 2);
+  const prev = writeQueues.get(filePath) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => fsp.writeFile(filePath, snapshot, "utf8"))
+    .catch((err) => console.error("Eroare la scrierea fișierului:", filePath, err));
+  writeQueues.set(filePath, next);
+  return next;
 }
 
 function hashPassword(password) {
@@ -60,8 +66,8 @@ function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derivedBuf, originalBuf);
 }
 
-let usersDb = readJsonArray(USERS_FILE);
-let messageHistory = readJsonArray(MESSAGES_FILE);
+let usersDb = readJsonArraySync(USERS_FILE);
+let messageHistory = readJsonArraySync(MESSAGES_FILE).slice(-150);
 
 function ensureAdminAccount() {
   const exists = usersDb.find((u) => u.username.toLowerCase() === ADMIN_USERNAME);
@@ -75,10 +81,10 @@ function ensureAdminAccount() {
       avatar: "",
       accentColor: "#faa61a"
     });
-    writeJsonArray(USERS_FILE, usersDb);
+    queueJsonWrite(USERS_FILE, usersDb);
   } else if (!exists.isAdmin) {
     exists.isAdmin = true;
-    writeJsonArray(USERS_FILE, usersDb);
+    queueJsonWrite(USERS_FILE, usersDb);
   }
 }
 ensureAdminAccount();
@@ -99,10 +105,10 @@ function sanitizePublicUser(u, onlineSet, mutedMap) {
 
 function saveMessage(msgObj) {
   messageHistory.push(msgObj);
-  if (messageHistory.length > 500) {
-    messageHistory = messageHistory.slice(-500);
+  if (messageHistory.length > 150) {
+    messageHistory = messageHistory.slice(-150);
   }
-  writeJsonArray(MESSAGES_FILE, messageHistory);
+  queueJsonWrite(MESSAGES_FILE, messageHistory);
 }
 
 const socketToUser = new Map();
@@ -200,7 +206,7 @@ io.on("connection", (socket) => {
     };
 
     usersDb.push(newUser);
-    writeJsonArray(USERS_FILE, usersDb);
+    queueJsonWrite(USERS_FILE, usersDb);
 
     socketToUser.set(socket.id, newUser.username);
     socket.join(MAIN_ROOM);
@@ -249,10 +255,10 @@ io.on("connection", (socket) => {
           accentColor: "#faa61a"
         };
         usersDb.push(adminUser);
-        writeJsonArray(USERS_FILE, usersDb);
-      } else {
+        queueJsonWrite(USERS_FILE, usersDb);
+      } else if (!adminUser.isAdmin) {
         adminUser.isAdmin = true;
-        writeJsonArray(USERS_FILE, usersDb);
+        queueJsonWrite(USERS_FILE, usersDb);
       }
 
       socketToUser.set(socket.id, adminUser.username);
@@ -306,7 +312,7 @@ io.on("connection", (socket) => {
       const trimmedAv = avatar.trim();
       if (trimmedAv === "") {
         cleanAvatar = "";
-      } else if (trimmedAv.startsWith("data:image/") && trimmedAv.length < 2_500_000) {
+      } else if (trimmedAv.startsWith("data:image/") && trimmedAv.length < 1_200_000) {
         cleanAvatar = trimmedAv;
       } else if (/^https?:\/\/.+/i.test(trimmedAv) && trimmedAv.length < 500) {
         cleanAvatar = trimmedAv;
@@ -317,7 +323,7 @@ io.on("connection", (socket) => {
     userObj.bio = cleanBio;
     userObj.avatar = cleanAvatar;
     userObj.accentColor = cleanAccent;
-    writeJsonArray(USERS_FILE, usersDb);
+    queueJsonWrite(USERS_FILE, usersDb);
 
     broadcastUsersState();
 
@@ -339,7 +345,7 @@ io.on("connection", (socket) => {
     let cleanImage = "";
     if (typeof image === "string" && image.trim()) {
       const imgTrim = image.trim();
-      if (imgTrim.startsWith("data:image/") && imgTrim.length < 5_000_000) {
+      if (imgTrim.startsWith("data:image/") && imgTrim.length < 2_500_000) {
         cleanImage = imgTrim;
       } else if (/^https?:\/\/.+/i.test(imgTrim) && imgTrim.length < 600) {
         cleanImage = imgTrim;
@@ -500,12 +506,12 @@ io.on("connection", (socket) => {
       if (cmd === "/spam") {
         const delayMs = parseInt(parts[1], 10);
         const spamText = cleanText.replace(/^\/spam\s+\d+\s*/i, "").trim();
-        if (isNaN(delayMs) || delayMs < 100 || delayMs > 60000 || !spamText) {
+        if (isNaN(delayMs) || delayMs < 250 || delayMs > 60000 || !spamText) {
           socket.emit("chat message", {
             id: crypto.randomUUID(),
             user: "Sistem",
             displayName: "Sistem",
-            text: "Folosire: /spam delay_ms mesaj | Oprire: /stopspam",
+            text: "Folosire: /spam delay_ms mesaj (minim 250ms) | Oprire: /stopspam",
             image: "",
             mentions: [],
             time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
