@@ -1,0 +1,7 @@
+node_modules/
+token.txt
+channel.json
+channels.json
+autoresponder.json
+custom_commands.json
+.env
