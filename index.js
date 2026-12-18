@@ -59,9 +59,65 @@ function getInitialToken() {
     if (envFirst) return envFirst;
   }
 
-  throw new Error(
-    `Nu am gasit niciun token in '${TOKEN_FILE}' (sau DISCORD_TOKEN). Pune tokenul principal in '${TOKEN_FILE}' sau in Environment.`
-  );
+  return null;
+}
+
+async function loginWithEmailPassword(email, password, mfaCode = "") {
+  if (typeof fetch !== "function") {
+    throw new Error("Node-ul curent nu are global fetch (foloseste Node >= 18).");
+  }
+
+  const res = await fetch("https://discord.com/api/v9/auth/login", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    },
+    body: JSON.stringify({
+      login: email,
+      password,
+      undelete: false,
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+
+  if (data && data.token) {
+    return data.token;
+  }
+
+  if (data && data.captcha_key) {
+    throw new Error("Discord a cerut CAPTCHA la login (nu se poate trece automat din script).");
+  }
+
+  if (data && data.mfa && data.ticket) {
+    if (!mfaCode) {
+      throw new Error("Contul are 2FA activat. Seteaza DISCORD_2FA_CODE sau foloseste un token.");
+    }
+
+    const mfaRes = await fetch("https://discord.com/api/v9/auth/mfa/totp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      },
+      body: JSON.stringify({
+        code: String(mfaCode).trim(),
+        ticket: data.ticket,
+      }),
+    });
+
+    const mfaData = await mfaRes.json().catch(() => ({}));
+    if (mfaData && mfaData.token) {
+      return mfaData.token;
+    }
+
+    throw new Error(`2FA respins: ${mfaData.message || mfaRes.status}`);
+  }
+
+  throw new Error(`Login email/parola esuat: ${data.message || res.status}`);
 }
 
 function loadMessages() {
@@ -450,8 +506,9 @@ class SharedState {
 }
 
 class AccountWorker {
-  constructor(token, state, manager) {
-    this.token = String(token).trim();
+  constructor(token, state, manager, credentials = null) {
+    this.token = token ? String(token).trim() : null;
+    this.credentials = credentials;
     this.state = state;
     this.manager = manager;
     this.client = new Client();
@@ -1232,15 +1289,38 @@ class AccountWorker {
     });
   }
 
+  async resolveToken() {
+    if (this.token) {
+      return this.token;
+    }
+
+    if (this.credentials && this.credentials.email && this.credentials.password) {
+      const token = await loginWithEmailPassword(
+        this.credentials.email,
+        this.credentials.password,
+        this.credentials.mfaCode
+      );
+      this.token = token;
+      return token;
+    }
+
+    throw new Error("Nu am gasit token, email/parola sau DISCORD_TOKEN.");
+  }
+
   async loginOnceOrRetry() {
-    const exactToken = this.token;
     while (true) {
       try {
-        await this.client.login(exactToken);
+        const activeToken = await this.resolveToken();
+        await this.client.login(activeToken);
         return true;
       } catch (err) {
-        console.error("[login]", err.message || err);
-        await wait(15000);
+        const msg = err && err.message ? err.message : String(err);
+        console.error("[login]", msg);
+        if (msg.includes("CAPTCHA") || msg.includes("2FA respins")) {
+          await wait(60000);
+        } else {
+          await wait(15000);
+        }
       }
     }
   }
@@ -1283,7 +1363,12 @@ class MultiSelfBotManager {
 
   async start() {
     const primaryToken = getInitialToken();
-    const primaryWorker = new AccountWorker(primaryToken, this.state, this);
+    const email = (process.env.DISCORD_EMAIL || "").trim();
+    const password = (process.env.DISCORD_PASSWORD || "").trim();
+    const mfaCode = (process.env.DISCORD_2FA_CODE || "").trim();
+
+    const credentials = email && password ? { email, password, mfaCode } : null;
+    const primaryWorker = new AccountWorker(primaryToken, this.state, this, credentials);
     this.workers.push(primaryWorker);
     await primaryWorker.loginOnceOrRetry();
   }
